@@ -34,11 +34,31 @@ set -euo pipefail
 # A fit that still does not converge within MAX_ITER (in the 2026-11-24 diagnostics: a genuine two-point
 # cycle, frozen at either point the best fit is the other) is reported as not converged.
 #
-# Environment: TOL=0.01, MAX_ITER=30, PROFIT_SEED=1, DRY_RUN=1.
+# COV_REFERENCE=bestfit (default): the full iteration described above.
+# COV_REFERENCE=signal (2026-12-09; tried as the default 2026-12-11/12, not adopted): signal-only iteration. The reference of every
+# refit is the previous best fit with each parameter that is not a signal parameter (MACCQE, FAzexp*)
+# put back to 0, its CV, so the covariance follows the fitted signal but not the fitted knobs. With 1,000
+# closure toys per point (2026-12-12) it is not less biased than the full iteration (M_A +0.11..+0.14 against
+# -0.04..-0.02 half widths; the 200-toy -0.24 -> -0.09 was a fluctuation), with the same coverage, and PROfit's
+# post-fit plots do not know about the masked reference. Convergence is still judged on the full best fit.
+# Files: <tag>_<prefix>it<k>_covref.txt (masked reference made from it<k>), <tag>_<prefix>cov_reference.txt
+# (masked, what the caller passes to PROfit) and <tag>_<prefix>cov_reference_bestfit.txt (the full
+# converged best fit, what --check compares with).
+#
+# Environment: TOL=0.01, MAX_ITER=30, PROFIT_SEED=1, COV_REFERENCE=bestfit|signal, DRY_RUN=1.
 
 tol="${TOL:-0.01}"
 max_iter="${MAX_ITER:-30}"
 dry_run="${DRY_RUN:-0}"
+cov_reference="${COV_REFERENCE:-bestfit}"
+[[ "${cov_reference}" == "bestfit" || "${cov_reference}" == "signal" ]] || { echo "Unknown COV_REFERENCE=${cov_reference} (bestfit, signal)" >&2; exit 2; }
+
+# mask_to_signal <best fit file> <reference file>: every parameter that is not a signal parameter set to 0.
+mask_to_signal() {
+    awk -F' : ' 'NF < 2 { print; next }
+                 { name = $0; sub(/ : [^:]*$/, "", name)
+                   if (name ~ /^[ \t]*(MACCQE|MaCCQE|FAzexp|weight_spline_FAzexp)/) print; else print name " : 0" }' "$1" > "$2"
+}
 frozen_args=(--seed "${PROFIT_SEED:-1}" --fit-options latin_phys_only 0 --frozen-cov)
 
 # max_abs_delta <previous global_fit.txt> <current global_fit.txt>: largest |change| over the
@@ -63,6 +83,8 @@ if [[ "${1:-}" == "--check" ]]; then
     (($# == 5)) || { echo "usage: iterate_frozen.sh --check <dir> <tag> <prefix> <output>" >&2; exit 2; }
     dir="$2" tag="$3" prefix="$4" output="$5"
     reference="${dir}/${tag}_${prefix}cov_reference.txt"
+    # signal-only iteration: the reference is masked, the converged best fit is next to it
+    [[ -s "${dir}/${tag}_${prefix}cov_reference_bestfit.txt" ]] && reference="${dir}/${tag}_${prefix}cov_reference_bestfit.txt"
     result="${dir}/${tag}_${output}_global_fit.txt"
     [[ -s "${reference}" && -s "${result}" ]] || { echo "WARNING ${dir}: cannot check ${output} against the covariance reference (file missing)" >&2; exit 0; }
     delta="$(max_abs_delta "${reference}" "${result}")" || { echo "WARNING ${dir}: ${output} and the covariance reference list different parameters" >&2; exit 0; }
@@ -84,7 +106,7 @@ trajectory="${dir}/${tag}_${prefix}trajectory.txt"
 
 if [[ "${dry_run}" == "1" ]]; then
     printf '(cd %q &&' "${dir}"; printf ' %q' "${command[@]}" "${frozen_args[@]}" --output "${prefix}it0" --log "${prefix}it0.log" global; printf ')\n'
-    echo "    ... then with --output ${prefix}it<k> --cov-reference-file ${tag}_${prefix}it<k-1>_global_fit.txt until max |delta| < ${tol} (at most it${max_iter}) -> $(basename -- "${final}")"
+    echo "    ... then with --output ${prefix}it<k> --cov-reference-file ${tag}_${prefix}it<k-1>_$([[ "${cov_reference}" == "signal" ]] && echo "covref.txt (best fit, knobs at their CV)" || echo "global_fit.txt") until max |delta| < ${tol} (at most it${max_iter}) -> $(basename -- "${final}")"
     exit 0
 fi
 [[ -s "${final}" ]] && exit 0
@@ -96,7 +118,14 @@ for ((k = 0; k <= max_iter; k++)); do
     result="${dir}/${tag}_${out}_global_fit.txt"
     if [[ ! -s "${result}" ]]; then
         reference_args=()
-        [[ -n "${reference}" ]] && reference_args=(--cov-reference-file "${reference}")
+        if [[ -n "${reference}" ]]; then
+            passed="${reference}"
+            if [[ "${cov_reference}" == "signal" ]]; then
+                passed="${reference%_global_fit.txt}_covref.txt"
+                mask_to_signal "${reference}" "${passed}"
+            fi
+            reference_args=(--cov-reference-file "${passed}")
+        fi
         (cd "${dir}" && "${command[@]}" "${frozen_args[@]}" --output "${out}" --log "${out}.log" "${reference_args[@]}" global > "${out}.out" 2>&1) \
             || { echo "FAILED ${dir} ${out} (see ${out}.out)" >&2; exit 1; }
         [[ -s "${result}" ]] || { echo "FAILED ${dir} ${out}: no $(basename -- "${result}")" >&2; exit 1; }
@@ -110,7 +139,12 @@ for ((k = 0; k <= max_iter; k++)); do
     fi
     printf '%s\t%s\t%s\n' "${k}" "${chi2:-nan}" "${delta}" >> "${trajectory}"
     if [[ "${delta}" != "-" ]] && awk -v d="${delta}" -v t="${tol}" 'BEGIN { exit !(d < t) }'; then
-        cp "${result}" "${final}"
+        if [[ "${cov_reference}" == "signal" ]]; then
+            cp "${result}" "${final%.txt}_bestfit.txt"
+            mask_to_signal "${result}" "${final}"
+        else
+            cp "${result}" "${final}"
+        fi
         exit 0
     fi
     reference="${result}"

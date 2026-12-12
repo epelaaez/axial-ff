@@ -6,8 +6,10 @@ set -uo pipefail
 # Needs PROfit develop >= 88c996a (2026-11-23), where the mu of the CNP variance is the full
 # prediction, spline shifts included, and the search fix of 2026-11-24 in the runners (--seed and
 # --fit-options latin_phys_only 0, see xml/iterate_frozen.sh). Results root axial_mass_cnpmu_iterfrozen
-# (first filled 2026-11-22 with a local patch, rerun from scratch with the fixed search; finished fits
-# are skipped, so clear everything but the *.bin input caches before a full rerun).
+# (COV_REFERENCE=bestfit, the full iteration; first filled 2026-11-22 with a local patch and rerun from scratch
+# with the fixed search). axial_mass_cnpmu_itersignal holds the same with the signal-only iteration
+# (COV_REFERENCE=signal, tried 2026-12-10 to 2026-12-12 and not adopted, see xml/README.md). Finished fits
+# are skipped, so clear everything but the *.bin input caches before a full rerun.
 # axial_mass_cnp_iterfrozen (2026-11-20, old CNP with mu = no-spline CV) is superseded.
 #
 # Steps, in order (each is one of the existing runners with CHI2=CNP COV=iterfrozen):
@@ -27,6 +29,7 @@ set -uo pipefail
 # Usage: ./run_cnp_iterfrozen.sh [--only STEP]... [--from STEP] [--list]
 # Environment:
 #   OUTPUT_ROOT=/nevis/hopper/data/epelaez/axial_mass_cnpmu_iterfrozen
+#   COV_REFERENCE=bestfit   bestfit (default, full iteration) or signal (signal-only iteration, not adopted)
 #   CHI2=CNP  COV=iterfrozen  MCMC_ITERATIONS=500000  TOL=0.01  MAX_ITER=30  PROFIT_SEED=1
 #   JOBS=4 NTHREADS=8       study runners: JOBS fits at a time, NTHREADS threads each
 #   PRODUCTION_NTHREADS=10  threads per production family (three families run at the same time)
@@ -41,6 +44,7 @@ export COV="${COV:-iterfrozen}"
 export MCMC_ITERATIONS="${MCMC_ITERATIONS:-500000}"
 export TOL="${TOL:-0.01}"
 export MAX_ITER="${MAX_ITER:-30}"
+export COV_REFERENCE="${COV_REFERENCE:-bestfit}"   # bestfit: full iteration; signal: signal-only (xml/iterate_frozen.sh)
 export JOBS="${JOBS:-4}"
 export NTHREADS="${NTHREADS:-8}"
 export DRY_RUN="${DRY_RUN:-0}"
@@ -139,7 +143,7 @@ toys() {
         --ensemble C00 --ensemble C12 --ensemble D --method iterfrozen --seeds "${TOY_SEEDS:-1-200}"
 }
 
-echo "==> CHI2=${CHI2} COV=${COV} MCMC_ITERATIONS=${MCMC_ITERATIONS} TOL=${TOL} -> ${OUTPUT_ROOT}"
+echo "==> CHI2=${CHI2} COV=${COV} COV_REFERENCE=${COV_REFERENCE} MCMC_ITERATIONS=${MCMC_ITERATIONS} TOL=${TOL} -> ${OUTPUT_ROOT}"
 echo "==> steps: ${steps[*]}"
 for step in "${steps[@]}"; do
     case "${step}" in

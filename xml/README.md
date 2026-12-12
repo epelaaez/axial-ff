@@ -55,14 +55,29 @@ Every runner defaults to `CHI2=CNP COV=iterfrozen` and writes below
   develop >= 88c996a, where its Pearson part uses the full prediction).
 * `COV=iterfrozen`: the covariance is held fixed during each minimization and
   iterated. `iterate_frozen.sh` runs `global` fits with `--frozen-cov`, first
-  with the covariance at the CV prediction and then at the previous best fit
-  (`--cov-reference-file`), until no parameter moves by more than `TOL`
+  with the covariance at the CV prediction and then at a reference made from
+  the previous best fit (`--cov-reference-file`), until no parameter moves by
+  more than `TOL`
   (0.01, in units of the spline dial = prior sigma) between two iterations
   (at most `MAX_ITER`, 30). It writes `<fit>_cov_reference.txt` and
   `<fit>_trajectory.txt`; the `profile` stage then runs with the covariance
   frozen at that reference. Every fit passes `--seed` (`PROFIT_SEED`, 1) and
   `--fit-options latin_phys_only 0`, so the multistart covers the splines and
   successive iterations differ only through the reference.
+
+The reference is the full previous best fit (`COV_REFERENCE=bestfit`, the
+default). `COV_REFERENCE=signal` makes it the previous best fit with every
+floated nuisance knob put back to its CV, so the covariance follows the fitted
+signal (`MACCQE`, `FAzexp*`) but not the fitted knobs. That variant was run in
+full into `/nevis/hopper/data/epelaez/axial_mass_cnpmu_itersignal`
+(`./run_signal_reference.sh`, 2026-12-10) and not adopted: with 1,000 closure
+toys per truth point it is not less biased than the full iteration (M_A +0.11
+to +0.14 against -0.04 to -0.02 interval half widths, PCA1 -0.07 against -0.12,
+PCA2 -0.08 against +0.05; same coverage), and PROfit's post-fit plots rebuild
+the covariance at the full best fit, so they only match the full iteration.
+Comparison figure: `python/scripts/covariance_reference_bias_figure.py`.
+In the signal mode `<fit>_cov_reference.txt` is the masked reference and
+`<fit>_cov_reference_bestfit.txt` the full converged best fit.
 
 `CHI2=neyman|pearson` and `COV=dynamic` (covariance rebuilt at every tested
 point) select the earlier treatments; give them their own `OUTPUT_ROOT`. The
@@ -287,6 +302,46 @@ script), one directory per fit below `OUTPUT_ROOT/pseudo_experiments/`.
 `TOL` within `MAX_ITER` refits has no `.converged` marker and is reported as
 not converged. `python/scripts/collect_pseudo_experiments.py` gathers the toys
 into `tables/pseudo_experiments/toys.csv`.
+
+# Signal-injection closure
+
+`closure_study/run_all.sh` fits Asimov fake data with a known axial signal
+injected (`--inject-systs`, everything else at the CV), using the production
+XMLs from `asimov/` and the production procedure (CNP, iterated frozen
+covariance, `profile` stage, 500k-step chain). The points are listed in
+`closure_study/points.txt`: `ma_uniform` and `ma` at M_A = 0.8...1.4 GeV, and
+`minerva_k6_uniform_nuisance` and `minerva_k6_nuisance` on a 5 x 5
+(PCA1, PCA2) grid plus (0, -1.2). Because data and fit share the MC, a
+flat-prior fit must return the injected point with chi2 = 0. Each fit also has
+`XSecShape_1` and `DecayAngMEC_1`: a floated MEC switch injected at its
+alternative model, to measure the axial shift it leaves (notebook section 6).
+`XML_DIR`, `MANIFEST` and `STUDY_NAME` run the same procedure on a test
+configuration, e.g. `xml_testing/unbounded_switches` (switches on [-3, 3]). Results go to
+`OUTPUT_ROOT/closure_study_fit_results/<fit>/<fit>_<label>_*`; the first point
+of each fit runs alone to build the caches, and finished points are skipped.
+
+```bash
+DRY_RUN=1 closure_study/run_all.sh
+closure_study/run_all.sh --fit ma_uniform --point MA_m2
+```
+
+`python/notebooks/28_signal_injection_closure.ipynb` analyses them.
+
+Fluctuated closure (toys, notebook 28 section 5): `pseudo_experiments/run_toys.sh
+--ensemble closure --method iterfrozen` runs the `S<point>` (Asimov + Poisson,
+`--poisson-throw`) and `F<point>` (`--pseudo-experiment`: nuisances and
+covariance shifts from their priors + Poisson) ensembles of `ma_uniform` and
+`minerva_k6_uniform_nuisance` at fixed truths, and the prior-calibration
+ensembles `A` (`ma`) and `D` (`minerva_k6_nuisance`). Each converged toy ends
+with a `profile` stage (profile-likelihood intervals next to the posterior).
+`--ensemble covshift` adds `VM11` and `VZ00`: the same pseudo-experiments with
+the five floated knobs held at 0, so only the covariance shift and Poisson
+vary (separates the stat+syst bias into knob throws and covariance shift).
+Outputs go to `OUTPUT_ROOT/closure_toys/<fit>/` (own caches), collected with
+
+```bash
+python/scripts/collect_pseudo_experiments.py --study closure_toys --output tables/closure_study/closure_toys.csv
+```
 
 # PROfit weight conventions
 
