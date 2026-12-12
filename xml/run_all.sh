@@ -12,6 +12,13 @@ plot_with_covar="${PLOT_WITH_COVAR:-1}"
 fit_name="${FIT:-}"
 mcmc_iterations="${MCMC_ITERATIONS:-}"
 mcmc_burnin="${MCMC_BURNIN:-}"
+# STAGES="surface": two-dimensional profile scan (see the stage below). SURFACE_GRID points per axis.
+python_bin="${PYTHON_BIN:-${script_dir}/../../.venv/bin/python}"
+surface_grid="${SURFACE_GRID:-81}"
+# SURFACE_PAIRS=signal (default): the signal coefficients only, what the reported intervals need.
+# SURFACE_PAIRS=all: every pair of fitted parameters (knobs and M_A included), for the profile corner figures.
+surface_pairs_flag=""
+[[ "${SURFACE_PAIRS:-signal}" == "all" ]] && surface_pairs_flag="--all-pairs"
 # CHI2: PROfit statistic (CNP default since 2026-11-24; neyman, pearson), passed to every stage.
 # COV=iterfrozen: before the profile stage, iterate the frozen-covariance reference with
 # xml/iterate_frozen.sh and run the profile stage with --frozen-cov at the converged reference.
@@ -228,6 +235,56 @@ for family in "${families[@]}"; do
                 [[ -n "${mcmc_iterations}" ]] && fit_options+=(MCMC-Iterations "${mcmc_iterations}")
                 [[ -n "${mcmc_burnin}" ]] && fit_options+=(MCMC-Burnin "${mcmc_burnin}")
                 global_stage_args+=(--seed "${PROFIT_SEED:-1}" --fit-options "${fit_options[@]}")
+            fi
+
+            if [[ "${stage}" == "surface" ]]; then
+                # Two-dimensional profile scans of the signal coefficients, everything else minimised:
+                # one scan for the k_max = 6 z-expansion fits (<fit>_scan2d_surface.txt), one per pair of
+                # coefficients for k_max = 7, 8 (<fit>_scan2d_p<i>p<j>_surface.txt), none for the dipole
+                # fits. Limits come from the fit's own one-dimensional Delta chi^2 <= 3.84 intervals, so
+                # the profile stage must have run. Same chi^2 as the profile stage: covariance frozen at
+                # the converged reference, same seed and search options. Own output tags, so that no
+                # profile-stage file is overwritten. Read by python/scripts/profile_surface.py.
+                profile_root="${fit_output}/${fit}_v1_PROfile.root"
+                if [[ ! -f "${profile_root}" ]]; then
+                    echo "        skipped: ${profile_root} missing (run the profile stage first)" >&2
+                    continue
+                fi
+                surface_jobs="$("${python_bin}" "${script_dir}/../python/scripts/profile_surface.py" \
+                    --jobs "${profile_root}" --grid "${surface_grid}" ${surface_pairs_flag})"
+                if [[ -z "${surface_jobs}" ]]; then
+                    echo "        skipped: no pair of parameters to scan"
+                    continue
+                fi
+                surface_global=(--seed "${PROFIT_SEED:-1}" --fit-options latin_phys_only 0)
+                [[ "${chi2,,}" != "neyman" ]] && surface_global+=(--chi2 "${chi2}")
+                if [[ "${cov_mode}" == "iterfrozen" ]]; then
+                    surface_global+=(--frozen-cov --cov-reference-file "${fit_output}/${fit}_cov_reference.txt")
+                fi
+                while read -r surface_tag surface_options; do
+                    read -r -a surface_args <<< "${surface_options}"
+                    surface_file="${fit_output}/${fit}_${surface_tag}_surface.txt"
+                    if [[ "${SURFACE_FORCE:-0}" != "1" && -s "${surface_file}" ]] \
+                        && [[ "$(head -n 1 "${surface_file}")" == "Dimensions: ${surface_grid} ${surface_grid}" ]]; then
+                        echo "        ${surface_tag}: already done on this grid (SURFACE_FORCE=1 to redo)"
+                        continue
+                    fi
+                    command=("${profit_bin}" --xml "${xml}" --tag "${fit}" --output "${surface_tag}"
+                             --nthread "${nthreads}" --log "surface_${surface_tag}.log" --progress
+                             "${surface_global[@]}" surface "${surface_args[@]}")
+                    if [[ "${dry_run}" == "1" ]]; then
+                        printf '        (cd %q &&' "${fit_output}"; printf ' %q' "${command[@]}"; printf ')\n'
+                        continue
+                    fi
+                    echo "        ${surface_tag}"
+                    ( cd "${fit_output}" && "${command[@]}" )
+                    # Minimum at the global best fit, and projections equal to the one-dimensional scans.
+                    "${python_bin}" "${script_dir}/../python/scripts/profile_surface.py" \
+                        --validate "${surface_file}" "${profile_root}" \
+                        | tee "${fit_output}/surface_validation_${surface_tag}.txt" \
+                        || echo "        WARNING: surface validation failed for ${fit} ${surface_tag}" >&2
+                done <<< "${surface_jobs}"
+                continue
             fi
 
             if [[ "${stage}" == "profile" && "${cov_mode}" == "iterfrozen" ]]; then

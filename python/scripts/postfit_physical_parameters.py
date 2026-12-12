@@ -14,6 +14,7 @@ which checks the two agree.)
 
 from dataclasses import dataclass
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -56,6 +57,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from profile_intervals import profile_intervals  # noqa: E402
+from profile_surface import PairwiseSurfaces, ProfileSurface  # noqa: E402
+
 
 def _quantile(samples, quantiles):
     """Column-wise quantiles, mid-point (Hazen) convention.
@@ -68,7 +72,9 @@ def _quantile(samples, quantiles):
                        method="hazen")
 
 
-# Main analysis outputs: CNP statistic with the iterated frozen covariance (since 2026-11-24).
+# Main analysis outputs: CNP statistic with the iterated frozen covariance (since 2026-11-24), iterated to
+# the full best fit (COV_REFERENCE=bestfit, xml/iterate_frozen.sh). The signal-only iteration, tried
+# 2026-12-10 to 2026-12-12 and not adopted, is in /nevis/hopper/data/epelaez/axial_mass_cnpmu_itersignal.
 # The Neyman / dynamic-covariance tree is /nevis/hopper/data/epelaez/axial_mass; AXIAL_MASS_OUTPUT_ROOT
 # or load_fit(..., data_root=) reads another tree.
 DATA_ROOT = Path(os.environ.get("AXIAL_MASS_OUTPUT_ROOT", "/nevis/hopper/data/epelaez/axial_mass_cnpmu_iterfrozen"))
@@ -216,17 +222,20 @@ NUISANCE_DISPLAY_NAMES = {
     "xsr_scc_Fv3_SCC": "SCC Fv3 pull",
     "FrAbs_N": "FrAbs N pull",
 }
-# Ranges the truncated standard-normal prior is drawn over: the two-point model switches
-# (AxFFCCQEshape, XSecShape_CCMEC, DecayAngMEC) are restricted to [0, 1] in the XMLs.
+# Ranges the truncated standard-normal prior is drawn over (the XMLs' restrict=). Since
+# 2026-12-08 the floated two-point switches (XSecShape_CCMEC, DecayAngMEC, and VecFFCCQEshape in
+# the ladder study) float on [-3, 3] with a straight-line response (mirror="false"), because a
+# [0, 1] bound with the CV on it pulled the posterior medians (notebook 28). Only the commented-out
+# AxFFCCQEshape keeps [0, 1]. Fits run before that date used [0, 1].
 NUISANCE_PRIOR_RANGES = {
     "AxFFCCQEshape": (0, 1),
     "NormCCMEC": (-2, 3),
     "RPA_CCQE": (-3, 3),
-    "XSecShape_CCMEC": (0, 1),
+    "XSecShape_CCMEC": (-3, 3),
     "MFP_N": (-3, 3),
-    "DecayAngMEC": (0, 1),
+    "DecayAngMEC": (-3, 3),
     "FrCEx_N": (-3, 3),
-    "VecFFCCQEshape": (0, 1),
+    "VecFFCCQEshape": (-3, 3),
     "FracPN_CCMEC": (-3, 3),
     "xsr_scc_Fv3_SCC": (-3, 3),
     "FrAbs_N": (-3, 3),
@@ -248,15 +257,12 @@ NUISANCE_SHORT_LABELS = {
     "SCC Fv3 pull": r"SCC $F_V^3$",
     "FrAbs N pull": r"FrAbs $N$",
 }
-# Hard bounds (the XMLs' restrict=) of the two-point switches, keyed by display
-# name. Their densities (posterior and prior alike) are estimated on exactly
+# Hard bounds (the XMLs' restrict=) of bounded knobs, keyed by display name; since
+# 2026-12-08 only AxFFCCQEshape (not floated in any current fit). Their densities (posterior and prior alike) are estimated on exactly
 # this range with reflection at the edges, and their panels show no padding
 # beyond it.
 NUISANCE_BOUNDS = {
     "AxFFCCQEshape pull": (0, 1),
-    "XSecShape CCMEC pull": (0, 1),
-    "DecayAngMEC pull": (0, 1),
-    "VecFFCCQEshape pull": (0, 1),
 }
 
 
@@ -403,6 +409,58 @@ def _fit_coordinates(root_file, profile_labels, chain_branches, burn_in, thin):
     return samples[burn_in::thin], profile
 
 
+SURFACE_OUTPUT = "scan2d"     # output tag of the surface stage (xml/run_all.sh)
+
+
+def _load_surface(root_file, labels, best_pulls):
+    """Profile scans of a z-expansion fit's signal pulls, or None when they have not (all) been run.
+
+    Two pulls (k_max = 6): the two-dimensional surface itself, intervals exact. More (k_max = 7, 8):
+    one surface per pair, combined into a covariance (:class:`profile_surface.PairwiseSurfaces`,
+    exact for a parabolic chi^2). Returns the object answering ``linear_range``, the order of its
+    axes among the fit's pulls, the Delta chi^2 of the best fit on it and the ``kind``."""
+    def read(tag, pair):
+        path = root_file.with_name(root_file.name.replace("_v1_PROfile.root", f"_{tag}_surface.txt"))
+        if not path.is_file():
+            return None
+        surface = ProfileSurface.read(path)
+        # match on the trailing PCA<n>: PROfit writes branch names here, and those differ from the
+        # plot names in ``labels`` for the k_max = 8 fit (FAzexpPCA1 vs FAzexpMinervaK8PCA1)
+        tails = [re.search(r"PCA\d+$", label).group() for label in labels]
+        columns = [tails.index(re.search(r"PCA\d+$", name).group()) for name in surface.names]
+        if columns != list(pair):
+            raise RuntimeError(f"{path}: axes {surface.names} are not the pulls {[labels[i] for i in pair]}")
+        return surface
+
+    best = np.asarray(best_pulls, float)
+    n = len(labels)
+    if n == 2:
+        surface = read(SURFACE_OUTPUT, (0, 1))
+        if surface is None:
+            return None
+        return dict(surface=surface, columns=[0, 1], reference=max(0.0, surface.at(*best)), kind="surface", best=best)
+    pairs = {(i, j): read(f"{SURFACE_OUTPUT}_p{i + 1}p{j + 1}", (i, j)) for i in range(n) for j in range(i + 1, n)}
+    if n < 2 or any(surface is None for surface in pairs.values()):
+        return None
+    return dict(surface=PairwiseSurfaces(best, pairs), columns=list(range(n)), reference=0.0, kind="pairwise", best=best)
+
+
+def _profile_covariance(surface, matrix, joint_indices, joint_names):
+    """Covariance of the independent a_k from the profile scans: the quadratic form fitted to the
+    two-dimensional surface around the best fit (k_max = 6), or the matrix combined from the pairwise
+    surfaces (k_max = 7, 8), propagated linearly from the pulls to the coefficients. It is the
+    Gaussian summary of the Delta chi^2 <= 1 region that the reported intervals are read from."""
+    scan = surface["surface"]
+    if surface["kind"] == "pairwise":
+        pull_covariance = scan.covariance
+    else:
+        # the fitted quadratic is centred on the surface's own best fit point
+        best = np.asarray(surface["best"], float)
+        pull_covariance, _ = scan.quadratic(best)
+    jacobian = matrix[np.asarray(joint_indices)][:, surface["columns"]]
+    return pd.DataFrame(jacobian @ pull_covariance @ jacobian.T, index=joint_names, columns=joint_names)
+
+
 def _zexp_transform(prior):
     """Return central vector and d(a_0..a_kmax)/d(pull)."""
     covariance = np.asarray(prior.covariance)
@@ -464,6 +522,12 @@ def load_fit(spec, suite, burn_in=0, thin=1, n_prior=50_000, seed=2026,
         return None
 
     is_ma_fit = spec.prior is None
+    # Delta chi^2 = 1 profile intervals of every fitted parameter, in fit (pull) units: the reported
+    # values since 2026-12-08 (best fit and these intervals; the posterior is kept for the F_A bands,
+    # the a_k covariance and the figures' shapes).
+    points_file = root_file.with_name(root_file.name.replace("_PROfile.root", "_PROfile_points.txt"))
+    intervals = profile_intervals(root_file) if points_file.is_file() else {}
+    intervals95 = profile_intervals(root_file, level=3.84) if points_file.is_file() else {}
     if is_ma_fit:
         pulls, profile_pull = _fit_coordinates(
             root_file, spec.profile_labels, spec.chain_branches, burn_in, thin
@@ -532,13 +596,47 @@ def load_fit(spec, suite, burn_in=0, thin=1, n_prior=50_000, seed=2026,
 
     posterior_mean = samples.mean(axis=0)
     q16, median, q84 = _quantile(samples, [0.16, 0.50, 0.84])
+    # Reported: profile best fit and Delta chi^2 = 1 interval. Only M_A has a profile scan among the
+    # physical parameters; the a_k are linear in the scanned PCA pulls but not scanned themselves, so
+    # their interval columns stay empty (they are exported as best fit + posterior covariance).
+    profile_low = np.full(len(names), np.nan)
+    profile_high = np.full(len(names), np.nan)
+    surface = None
+    if is_ma_fit and "MACCQE" in intervals:
+        profile_low[0] = central[0] + sigma[0] * intervals["MACCQE"]["low"]
+        profile_high[0] = central[0] + sigma[0] * intervals["MACCQE"]["high"]
+    elif not is_ma_fit:
+        surface = _load_surface(root_file, labels, profile_pull[:n_axial])
+        if surface is not None:
+            # every a_k is linear in the two scanned pulls: exact Delta chi^2 <= 1 interval
+            profile_low, profile_high, _ = surface["surface"].linear_range(
+                central, matrix[:, surface["columns"]], reference=surface["reference"])
+    # Where the uncertainties of functions of the signal parameters (F_A band, a_k, r_A^2) come from:
+    # "profile" = M_A interval (dipole), "surface" = two-dimensional scan (k_max = 6), "pairwise" =
+    # covariance from the pairwise scans (k_max = 7, 8), "chain" = posterior (no scan available).
+    band_source = ("profile" if is_ma_fit and "MACCQE" in intervals
+                   else surface["kind"] if surface is not None else "chain")
     summary = pd.DataFrame({
+        "profile_best_fit": profile,
+        "profile_minus": profile - profile_low, "profile_plus": profile_high - profile,
+        "profile_low": profile_low, "profile_high": profile_high,
         "prior_central": central, "prior_sigma": sigma,
-        "profile_best_fit": profile, "posterior_mean": posterior_mean,
+        "posterior_mean": posterior_mean,
         "posterior_median": median, "q16": q16, "q84": q84,
         "minus_1sigma": median - q16, "plus_1sigma": q84 - median,
     }, index=names)
     summary.index.name = "parameter"
+    # Figure marks: best fit with its Delta chi^2 = 1 interval, or with the central 68% credible
+    # interval where there is no profile scan (the a_k).
+    marks = {name: (profile[i], *((profile_low[i], profile_high[i]) if np.isfinite(profile_low[i])
+                                  else (q16[i], q84[i])))
+             for i, name in enumerate(names)}
+    knob_labels = spec.profile_labels[1:] if is_ma_fit else spec.nuisance_labels
+    for label in knob_labels:
+        if label in intervals:
+            iv = intervals[label]
+            marks[NUISANCE_DISPLAY_NAMES[label]] = (iv["best"], iv["low"], iv["high"])
+    pull_intervals = pd.DataFrame(intervals).T if intervals else None
     # a1...a[kmax-4] are the independent physical coefficients.  a0 and the
     # final four coefficients are fixed by F_A(0) and the four sum rules, so
     # omit those derived quantities from joint-parameter diagnostics.
@@ -567,6 +665,12 @@ def load_fit(spec, suite, burn_in=0, thin=1, n_prior=50_000, seed=2026,
                   ess_min=min(effective_samples.values()),
                   samples=samples, prior_samples=prior_samples, profile=profile,
                   q16=q16, q84=q84, names=names, summary=summary,
+                  intervals=intervals, pull_intervals=pull_intervals, marks=marks,
+                  knob_labels=tuple(knob_labels),
+                  surface=surface, band_source=band_source, intervals95=intervals95,
+                  profile_covariance=_profile_covariance(surface, matrix, joint_indices, joint_names)
+                  if surface is not None else None,
+                  zexp_matrix=None if is_ma_fit else matrix,
                   covariance=covariance, correlation=correlation,
                   joint_indices=joint_indices, joint_samples=joint_samples,
                   joint_names=joint_names, eta_samples=eta_samples)
@@ -966,8 +1070,12 @@ def plot_distribution_overlay(results, selections, bins=55,
                               figsize=(7.0, 6.2), labels=None, colors=None,
                               smooth=1.0, legend_loc="upper center",
                               legend_headroom=.30, legend_clearance=.03,
-                              note="68% and 95% credible regions"):
+                              note="68% and 95% regions"):
     """Overlay chosen priors/posteriors as contours in a common (a1, a2) basis.
+
+    A fit that has a two-dimensional profile scan (k_max = 6, see :func:`_load_surface`) is drawn as
+    its profile-likelihood regions, Delta chi^2 <= 2.30 and <= 5.99 with the nuisances profiled;
+    priors, and fits without a scan, are drawn as 68% and 95% credible regions of their samples.
 
     The 68% credible region of each distribution is filled and its 68% and
     95% boundaries are outlined; the posterior is solid and every prior takes
@@ -1065,19 +1173,22 @@ def plot_distribution_overlay(results, selections, bins=55,
         color = colors.get(
             color_key, FA_SOURCE_COLORS.get(key, f"C{index % 10}")
         )
-        distributions.append((key, distribution, spec, prior_text, values, color))
+        scan = None
+        if distribution == "posterior" and (result.get("surface") or {}).get("kind") == "surface":
+            scan = result      # drawn as Delta chi^2 = 2.30 / 5.99 regions of its profile surface
+        distributions.append((key, distribution, spec, prior_text, values, color, scan))
 
     # With a single prior in the figure, posteriors need not name it.
     single_prior = len({item[3] for item in distributions}) == 1
     distributions = [
         (labels.get(f"{key} prior", prior_text) if distribution == "prior"
          else labels.get(key, posterior_label(spec, single_prior)),
-         values, color, distribution)
-        for key, distribution, spec, prior_text, values, color
+         values, color, distribution, scan)
+        for key, distribution, spec, prior_text, values, color, scan
         in distributions
     ]
 
-    joined = np.concatenate([values for _, values, _, _ in distributions])
+    joined = np.concatenate([values for _, values, _, _, _ in distributions])
     xlow, ylow = np.quantile(joined, 0.001, axis=0)
     xhigh, yhigh = np.quantile(joined, 0.999, axis=0)
     xpad = .05 * (xhigh - xlow) if xhigh > xlow else .5
@@ -1096,13 +1207,39 @@ def plot_distribution_overlay(results, selections, bins=55,
     styled = []
     prepared = []
     prior_index = 0
-    for label, values, color, distribution in distributions:
+    for label, values, color, distribution, scan in distributions:
         if distribution == "posterior":
             linestyle = "-"
         else:
             linestyle = PRIOR_DASH_PATTERNS[prior_index % len(PRIOR_DASH_PATTERNS)]
             prior_index += 1
         styled.append((label, color, linestyle, distribution))
+        if scan is not None:
+            # A fit with a two-dimensional profile scan: its regions are Delta chi^2 <= 2.30 (68%)
+            # and <= 5.99 (95%, two parameters), nuisances profiled. (a1, a2) is linear in the two
+            # scanned pulls, so the surface is evaluated on a fine (a1, a2) grid; the field drawn is
+            # exp(-Delta chi^2 / 2), 0 outside the scanned range.
+            surface = scan["surface"]
+            jacobian = scan["zexp_matrix"][1:3][:, surface["columns"]]
+            xfine = np.linspace(*plot_range[0], 400)
+            yfine = np.linspace(*plot_range[1], 400)
+            gx, gy = np.meshgrid(xfine, yfine, indexing="ij")
+            pulls = np.linalg.solve(jacobian, np.stack([gx.ravel() - scan["central"][1],
+                                                        gy.ravel() - scan["central"][2]]))
+            grid = surface["surface"]
+            inside = ((pulls[0] >= grid.x[0]) & (pulls[0] <= grid.x[-1])
+                      & (pulls[1] >= grid.y[0]) & (pulls[1] <= grid.y[-1]))
+            delta = np.full(pulls.shape[1], np.inf)
+            delta[inside] = grid._spline.ev(pulls[0][inside], pulls[1][inside]) - surface["reference"]
+            field = np.exp(-np.clip(delta, 0, None) / 2).reshape(gx.shape)
+            levels = [np.exp(-5.99 / 2), np.exp(-2.30 / 2)]
+            bin_area = (xfine[1] - xfine[0]) * (yfine[1] - yfine[0])
+            coarse_area = np.diff(plot_range[0])[0] * np.diff(plot_range[1])[0] / bins**2
+            prepared.append((
+                int((field >= levels[0]).sum() * bin_area / coarse_area), color, linestyle, field,
+                xfine, yfine, levels,
+            ))
+            continue
         histogram, xedges, yedges = np.histogram2d(
             values[:, 0], values[:, 1], bins=bins, range=plot_range,
         )
@@ -1112,14 +1249,12 @@ def plot_distribution_overlay(results, selections, bins=55,
             continue
         prepared.append((
             int((smoothed >= levels[0]).sum()), color, linestyle, smoothed,
-            xedges, yedges, levels,
+            (xedges[:-1] + xedges[1:]) / 2, (yedges[:-1] + yedges[1:]) / 2, levels,
         ))
 
-    for order, (_, color, linestyle, smoothed, xedges, yedges, levels) in enumerate(
+    for order, (_, color, linestyle, smoothed, xcenters, ycenters, levels) in enumerate(
         sorted(prepared, key=lambda item: -item[0])
     ):
-        xcenters = (xedges[:-1] + xedges[1:]) / 2
-        ycenters = (yedges[:-1] + yedges[1:]) / 2
         zorder = 2 + 2 * order
         # Fill the innermost (68%) region only. Filling both bands stacks four
         # translucent layers wherever distributions overlap and greys them out.
@@ -1358,9 +1493,11 @@ def plot_ma_posterior_overlay(results,
 
 
 # Shared drawing conventions of the corner-style figures: nested blue regions
-# (darker 68%, lighter 95%, no outline), the prior in red, the marginal
-# posterior median in black. The text quotes the median and central 68%
-# interval, so the figures mark those and not the profile best fit.
+# (darker 68%, lighter 95%, no outline), the prior in red, the profile best fit
+# in black. Since 2026-12-08 the text quotes the best fit and the Delta chi^2 = 1
+# profile interval (closure toys, notebook 28), so the marginals shade that
+# interval and the dashed lines mark the best fit; parameters without a profile
+# scan (the a_k) shade their central 68% credible interval instead.
 CORNER_POSTERIOR_COLOR = "#0072C1"
 CORNER_68_FILL = "#7FB8DF"
 CORNER_95_FILL = "#BFDBEF"
@@ -1399,13 +1536,37 @@ def _display_ranges(names, samples, prior_samples, prior_mask, axis_ranges):
     return ranges
 
 
+# What the chain figures (corners, nuisance grid, marginals) mark: "posterior" = the posterior median and
+# central 68% interval, so a chain figure shows the chain only (2026-12-12; the profile best fit and
+# Delta chi^2 <= 1 intervals have their own figures, surface_plots.plot_profile_corner and
+# plot_profile_nuisance_grid). "profile" restores the mixed figures (best fit + Delta chi^2 <= 1 on the
+# posterior densities).
+FIGURE_MARKS = os.environ.get("AXIAL_MASS_FIGURE_MARKS", "posterior")
+
+
+def _marks(result, names, samples):
+    """(centre, low, high) per plotted parameter: the posterior median and central 68% interval, or with
+    ``FIGURE_MARKS = "profile"`` the best fit and its interval from ``result["marks"]``."""
+    q16, median, q84 = _quantile(samples, [.16, .50, .84])
+    marks = result.get("marks", {}) if FIGURE_MARKS == "profile" else {}
+    return np.array([marks.get(name, (median[i], q16[i], q84[i]))
+                     for i, name in enumerate(names)], dtype=float)
+
+
 def _draw_marginal(ax, samples, prior_samples, bins, bounds,
-                   smoothing, show_prior, vertical=False):
-    """Posterior (and prior) density line, the central 68% interval shaded
-    under the posterior and the median as a dashed segment up to the curve."""
+                   smoothing, show_prior, vertical=False, mark=None):
+    """Posterior (and prior) density line, an interval shaded under the
+    posterior and a central value as a dashed segment up to the curve.
+
+    ``mark`` is ``(centre, low, high)``: the best fit and its Delta chi^2 = 1
+    interval in the reported figures. Without it the posterior median and
+    central 68% interval are drawn."""
     centers, density = _smooth_density(samples, bins, bounds=bounds,
                                        smoothing=smoothing)
-    q16, median, q84 = _quantile(samples, [.16, .50, .84])
+    if mark is None:
+        q16, median, q84 = _quantile(samples, [.16, .50, .84])
+    else:
+        median, q16, q84 = mark
     inside = np.linspace(q16, q84, 200)
     inside_density = np.interp(inside, centers, density)
     median_density = np.interp(median, centers, density)
@@ -1481,31 +1642,35 @@ def _draw_joint_panel(ax, x, y, x_range, y_range, x_bounds, y_bounds, bins,
 
 
 def _draw_median_lines(ax, x, y):
-    """Marginal posterior medians in a joint panel, as dashed lines.
-
-    The lines continue the dashed median line of the marginal panels, so each
-    median can be read against every panel. No marker: the pair of marginal
-    medians is not a point estimate of the joint posterior.
+    """Central values (the profile best fit, see :func:`_marks`) in a joint
+    panel, as dashed lines continuing those of the marginal panels.
     """
     ax.axvline(x, color=CORNER_MEDIAN_COLOR, ls="--", lw=.8, zorder=3)
     ax.axhline(y, color=CORNER_MEDIAN_COLOR, ls="--", lw=.8, zorder=3)
 
 
-def _corner_legend_handles(any_prior):
+def _corner_legend(any_prior):
+    """Legend handles, labels and handler map of the corner-style figures.
+
+    The joint panels show the posterior 68%/95% regions; the dashed lines mark
+    the best fit, and the shading under each marginal its Delta chi^2 = 1
+    interval (68% credible for the a_k), hence the combined entry."""
     handles = [
-        Patch(facecolor=CORNER_68_FILL, label="Posterior 68%"),
-        Patch(facecolor=CORNER_95_FILL, label="Posterior 95%"),
-        Line2D([], [], color=CORNER_MEDIAN_COLOR, ls="--", lw=1.0,
-               label="Posterior median"),
+        Patch(facecolor=CORNER_68_FILL),
+        Patch(facecolor=CORNER_95_FILL),
+        (Patch(facecolor=CORNER_68_FILL, edgecolor="none"),
+         Line2D([], [], color=CORNER_MEDIAN_COLOR, ls="--", lw=1.0)),
     ]
+    labels = ["Posterior 68%", "Posterior 95%",
+              r"Best fit, $\Delta\chi^2 \leq 1$" if FIGURE_MARKS == "profile" else "Median, 68% interval"]
     if any_prior:
         handles.extend([
-            Line2D([], [], color=CORNER_PRIOR_COLOR, lw=1.1, ls="-", alpha=.6,
-                   label="Prior 68%"),
-            Line2D([], [], color=CORNER_PRIOR_COLOR, lw=.9, ls="--", alpha=.6,
-                   label="Prior 95%"),
+            Line2D([], [], color=CORNER_PRIOR_COLOR, lw=1.1, ls="-", alpha=.6),
+            Line2D([], [], color=CORNER_PRIOR_COLOR, lw=.9, ls="--", alpha=.6),
         ])
-    return handles
+        labels.extend(["Prior 68%", "Prior 95%"])
+    return dict(handles=handles, labels=labels,
+                handler_map={tuple: HandlerTuple(ndivide=None, pad=0)})
 
 
 @mpl.rc_context(PUBLICATION_FONT_RC)
@@ -1519,8 +1684,9 @@ def plot_corner(result, bins=35, show_all_coefficients=False,
     so each row's median line runs through its marginal, as in the
     nuisance grid), joint 68% and 95% regions below it, the
     prior overlaid where ``prior_mask`` allows (its contours reflected at
-    hard bounds like the posterior), and the marginal posterior medians as
-    dashed lines with the central 68% interval shaded under each marginal.
+    hard bounds like the posterior), and the profile best fit as dashed lines
+    with its Delta chi^2 = 1 interval shaded under each marginal (the central 68%
+    credible interval for the a_k, which have no profile scan).
     Up to four parameters it is a
     one-column figure; beyond that it is drawn at the full text width for
     the supplement. :func:`plot_physical_nuisance_grid` is the compact form
@@ -1539,7 +1705,8 @@ def plot_corner(result, bins=35, show_all_coefficients=False,
     elif len(axis_names) != len(names):
         raise ValueError("axis_names must contain one label per plotted parameter")
     prior_samples = result["prior_samples"][:, indices]
-    medians = _quantile(samples, .5)
+    marks = _marks(result, names, samples)
+    medians = marks[:, 0]
     n = len(names)
     if prior_mask is None:
         prior_mask = np.full(n, bool(show_prior), dtype=bool)
@@ -1575,7 +1742,7 @@ def plot_corner(result, bins=35, show_all_coefficients=False,
                 _draw_marginal(
                     ax, samples[:, col], prior_samples[:, col],
                     bins, bounds[col], smoothing, prior_mask[col],
-                    vertical=sideways,
+                    vertical=sideways, mark=marks[col],
                 )
                 if sideways:
                     ax.set_ylim(ranges[row])
@@ -1618,15 +1785,15 @@ def plot_corner(result, bins=35, show_all_coefficients=False,
     # unused upper triangle, beside the first diagonal panel. Keeping it out
     # of the layout prevents it from shrinking the panel beside it.
     fig.tight_layout(pad=.3)
-    handles = _corner_legend_handles(any_prior)
+    legend_entries = _corner_legend(any_prior)
     if n == 1:
-        axes[0, 0].legend(handles=handles, loc="upper right",
+        axes[0, 0].legend(**legend_entries, loc="upper right",
                           fontsize=fonts["legend"], frameon=False,
                           labelspacing=.45, handlelength=1.8, handletextpad=.55)
         return fig
     top_diagonal = axes[0, 0].get_position()
     legend = fig.legend(
-        handles=handles, loc="upper left",
+        **legend_entries, loc="upper left",
         bbox_to_anchor=(axes[0, 1].get_position().x0 + .01, top_diagonal.y1),
         ncol=1, fontsize=fonts["legend"], frameon=False,
         labelspacing=.45, handlelength=1.8, handletextpad=.55,
@@ -1706,7 +1873,7 @@ def plot_physical_nuisance_grid(result, bins=35, show_prior=True,
     coefficients), columns the knobs. The top row holds each knob's marginal
     posterior with its prior, the right column the physical marginals, and
     the inner panels the joint 68% and 95% credible regions with the
-    marginal posterior medians (dashed lines). Knob-knob panels are left out:
+    profile best fit (dashed lines; marginals shade the Delta chi^2 = 1 interval). Knob-knob panels are left out:
     their posterior correlations stay below 0.15 in every fit, so they only
     repeat the prior;
     :func:`plot_posterior_correlation` gives the numbers. This is the
@@ -1718,7 +1885,8 @@ def plot_physical_nuisance_grid(result, bins=35, show_prior=True,
     ``smoothing`` behave as in :func:`plot_corner`.
     """
     samples, prior_samples, _, names, n_physical = _joint_view(result)
-    medians = _quantile(samples, .5)
+    marks = _marks(result, names, samples)
+    medians = marks[:, 0]
     n_knobs = len(names) - n_physical
     if n_knobs == 0:
         raise ValueError(f"{result['spec'].key!r} floats no modeling knobs")
@@ -1753,7 +1921,7 @@ def plot_physical_nuisance_grid(result, bins=35, show_prior=True,
         ax = axes[0, j]
         _draw_marginal(
             ax, samples[:, k], prior_samples[:, k], bins,
-            bounds[k], smoothing, prior_mask[k],
+            bounds[k], smoothing, prior_mask[k], mark=marks[k],
         )
         ax.set_xlim(ranges[k])
         ax.set_yticks([])
@@ -1786,7 +1954,7 @@ def plot_physical_nuisance_grid(result, bins=35, show_prior=True,
         ax = axes[i + 1, n_knobs]
         _draw_marginal(
             ax, samples[:, p], prior_samples[:, p], bins,
-            bounds[p], smoothing, prior_mask[p], vertical=True,
+            bounds[p], smoothing, prior_mask[p], vertical=True, mark=marks[p],
         )
         ax.set_ylim(ranges[p])
         ax.set_xlim(left=0)
@@ -1800,7 +1968,7 @@ def plot_physical_nuisance_grid(result, bins=35, show_prior=True,
     fig.tight_layout(pad=.3)
     slot = axes[0, n_knobs].get_position()
     fig.legend(
-        handles=_corner_legend_handles(bool(np.any(prior_mask))),
+        **_corner_legend(bool(np.any(prior_mask))),
         loc="upper right", bbox_to_anchor=(slot.x1, slot.y1),
         ncol=1, fontsize=fonts["legend"], frameon=False,
         labelspacing=.4, handlelength=1.3, handletextpad=.5, borderaxespad=0,
@@ -1876,10 +2044,11 @@ def plot_fit(result, bins=45, axis_ranges=None):
                  histtype="step", color="C3", lw=1.4, label="Prior")
         top.hist(result["samples"][:, i], edges, density=True,
                  histtype="stepfilled", color="C0", alpha=.4, label="Posterior")
-        median = _quantile(result["samples"][:, i], .5)
-        top.axvline(median, color="k", ls="--", label="Posterior median")
-        top.axvspan(result["q16"][i], result["q84"][i], color="C1", alpha=.18,
-                    label="68% interval")
+        best, lo, hi = _marks(result, [name], result["samples"][:, [i]])[0]
+        profiled = np.isfinite(result["summary"]["profile_low"].iloc[i])
+        top.axvline(best, color="k", ls="--", label="Best fit" if FIGURE_MARKS == "profile" else "Median")
+        top.axvspan(lo, hi, color="C1", alpha=.18,
+                    label=r"$\Delta\chi^2 \leq 1$" if profiled else "68% credible")
         top.set_title(_parameter_label(name))
         top.set_yticks([])
         if axis_ranges is not None and name in axis_ranges:
@@ -1887,10 +2056,9 @@ def plot_fit(result, bins=45, axis_ranges=None):
 
         bottom.errorbar(result["central"][i], 1, xerr=result["sigma"][i],
                         fmt="o", color="C3", capsize=2)
-        lo, hi = result["q16"][i], result["q84"][i]
         bottom.hlines(0, lo, hi, color="C0", linewidth=2)
-        bottom.plot(median, 0, "D", color="C0", markersize=5)
-        bottom.set_yticks([0, 1], ["Posterior", "Prior"] if i == 0 else ["", ""])
+        bottom.plot(best, 0, "D", color="C0", markersize=5)
+        bottom.set_yticks([0, 1], ["Fit", "Prior"] if i == 0 else ["", ""])
         bottom.grid(axis="x", alpha=.25)
         bottom.set_ylim(-.6, 1.6)
 
@@ -1951,6 +2119,69 @@ def _fa_curves(result, q2, use_prior=False, max_samples=20_000, seed=2026):
         )
         curves = samples @ np.vander(z, N=samples.shape[1], increasing=True).T
     return curves
+
+
+def _fa_best(result, q2):
+    """F_A (GENIE sign, F_A(0) < 0) at the fit's profile best fit: the reported
+    central curve. The band around it comes from :func:`fa_band`."""
+    profile = np.atleast_2d(np.asarray(result["profile"], dtype=float))
+    if result["spec"].prior is None:
+        return (-1.2723 / (1 + q2[None, :] / profile[:, :1] ** 2) ** 2)[0]
+    prior = result["spec"].prior
+    z = (np.sqrt(prior.t_cut_gev2 + q2) - np.sqrt(prior.t_cut_gev2 - prior.t0_gev2)) / (
+        np.sqrt(prior.t_cut_gev2 + q2) + np.sqrt(prior.t_cut_gev2 - prior.t0_gev2))
+    return (profile @ np.vander(z, N=profile.shape[1], increasing=True).T)[0]
+
+
+def linear_band(result, weights, level=1.0):
+    """Interval of f = weights . (a_0..a_kmax) for a z-expansion fit: (low, high, source).
+
+    ``weights`` (..., n_a) broadcasts over leading axes. With a two-dimensional scan the interval
+    is exact (range of f over the region Delta chi^2 <= level); without one it is the central
+    68% (level 1) or 95% (level 3.84) of the posterior, and ``source`` says "chain"."""
+    weights = np.asarray(weights, float)
+    surface = result.get("surface")
+    if surface is not None:
+        matrix = result["zexp_matrix"][:, surface["columns"]]
+        low, high, _ = surface["surface"].linear_range(
+            weights @ result["central"], weights @ matrix, level=level, reference=surface["reference"])
+        return low, high, surface["kind"]
+    tails = (.16, .84) if level == 1.0 else (.025, .975)
+    values = result["samples"] @ np.atleast_2d(weights).T
+    low, high = _quantile(values, tails)
+    return low.reshape(weights.shape[:-1]), high.reshape(weights.shape[:-1]), "chain"
+
+
+def fa_band(result, q2, level=1.0, max_samples=20_000):
+    """F_A(Q^2) of a fit (GENIE sign, F_A < 0): (low, best, high, source), low < high.
+
+    The central curve is F_A at the profile best fit. The band is
+      "profile": dipole fits, F_A at the two ends of the M_A Delta chi^2 <= level interval
+                 (exact: F_A at fixed Q^2 is monotonic in M_A);
+      "surface": k_max = 6 z-expansion fits with a two-dimensional scan, the range of F_A over
+                 the region Delta chi^2 <= level (exact: F_A is linear in the two pulls);
+      "pairwise": k_max = 7, 8 with a scan of every pair of pulls, best fit +- sqrt(level w^T C w)
+                 with C built from the pairwise scans (exact for a parabolic chi^2);
+      "chain":   no scan available, central 68% of the posterior curves.
+    """
+    q2 = np.asarray(q2, float)
+    best = _fa_best(result, q2)
+    spec = result["spec"]
+    if spec.prior is None:
+        iv = result["intervals"].get("MACCQE")
+        if iv is not None and not (iv["low_open"] or iv["high_open"]) and level == 1.0:
+            ma_low, ma_high = (result["summary"][c].iloc[0] for c in ("profile_low", "profile_high"))
+            edges = [-1.2723 / (1 + q2 / ma**2) ** 2 for ma in (ma_low, ma_high)]
+            return np.minimum(*edges), best, np.maximum(*edges), "profile"
+    elif result.get("surface") is not None:
+        prior = spec.prior
+        z = (np.sqrt(prior.t_cut_gev2 + q2) - np.sqrt(prior.t_cut_gev2 - prior.t0_gev2)) / (
+            np.sqrt(prior.t_cut_gev2 + q2) + np.sqrt(prior.t_cut_gev2 - prior.t0_gev2))
+        low, high, source = linear_band(result, np.vander(z, N=len(result["central"]), increasing=True), level)
+        return low, best, high, source
+    curves = _fa_curves(result, q2, max_samples=max_samples)
+    low, high = _quantile(curves, (.16, .84) if level == 1.0 else (.025, .975))
+    return low, best, high, "chain"
 
 
 @mpl.rc_context(PUBLICATION_RC)
@@ -2077,8 +2308,8 @@ def plot_fa_summary(results, show=None, comparison_prior=None,
 
     for i, key in enumerate(selected):
         result = results[key]
-        curves = _fa_curves(result, q2, max_samples=max_samples)
-        low, median, high = _quantile(curves, [.16, .50, .84])
+        # central line: F_A at the profile best fit; band: Delta chi^2 <= 1 (see fa_band)
+        low, median, high, _ = fa_band(result, q2, max_samples=max_samples)
         low, median, high = -high, -median, -low
         color = FA_SOURCE_COLORS.get(key, f"C{i % 10}")
         linestyle = linestyles[(i // 8) % len(linestyles)]
@@ -2173,7 +2404,7 @@ def plot_fa_tension(results, posterior="minerva_k6_uniform", reference="lqcd_k6"
     ``reference`` and ``context_priors`` (median and 68% band).  The middle
     panel divides everything by the ``reference`` prior median, and the bottom
     panel shows the pointwise displacement
-    ``(posterior median - reference median) / sigma_post``, with ``sigma_post``
+    ``(best fit - reference median) / sigma_post``, with ``sigma_post``
     the half-width of the posterior 68% interval at each Q^2.  ``highlight``
     shades a Q^2 window in the lower two panels (``None`` disables it).
     Returns the figure and a DataFrame of the ratio and pull on the grid.
@@ -2181,9 +2412,12 @@ def plot_fa_tension(results, posterior="minerva_k6_uniform", reference="lqcd_k6"
     q2 = np.geomspace(*q2_range, n_q2)
 
     def bands(key, use_prior):
-        curves = -_fa_curves(results[key], q2, use_prior=use_prior,
-                             max_samples=max_samples)
-        return _quantile(curves, [.16, .50, .84])
+        if not use_prior:
+            # a fit: F_A at its profile best fit with the Delta chi^2 <= 1 band (see fa_band)
+            low, best, high, _ = fa_band(results[key], q2, max_samples=max_samples)
+            return -high, -best, -low
+        curves = -_fa_curves(results[key], q2, use_prior=True, max_samples=max_samples)
+        return tuple(_quantile(curves, [.16, .50, .84]))     # a prior keeps its median and 68%
 
     post_low, post_median, post_high = bands(posterior, False)
     ref_low, ref_median, ref_high = bands(reference, True)
@@ -2260,7 +2494,7 @@ def plot_fa_tension(results, posterior="minerva_k6_uniform", reference="lqcd_k6"
         fig.align_ylabels()
 
     table = pd.DataFrame({
-        "Q2": q2, "posterior_median": post_median,
+        "Q2": q2, "best_fit": post_median,
         "posterior_sigma": (post_high - post_low) / 2,
         "reference_median": ref_median, "ratio": post_median / ref_median,
         "pull": pull,
@@ -2292,7 +2526,7 @@ def plot_fa_vs_nuwro_input(results, fits=NUWRO_INPUT_FITS, context_prior=None,
     Top: post-fit ``-F_A`` for every fit in ``fits`` (median and 68% band)
     and the NuWro input dipole (black); ``context_prior`` optionally adds one
     fit's prior as a hatched band. Middle: everything divided
-    by the NuWro input. Bottom: ``(posterior median - input) / sigma_post`` with
+    by the NuWro input. Bottom: ``(best fit - input) / sigma_post`` with
     ``sigma_post`` the half-width of the posterior 68% interval, as in
     :func:`plot_fa_tension`. Returns the figure and a long-format DataFrame of
     ratio and pull per fit on the Q^2 grid.
@@ -2301,9 +2535,12 @@ def plot_fa_vs_nuwro_input(results, fits=NUWRO_INPUT_FITS, context_prior=None,
     truth = 1.2723 / (1 + q2 / input_ma**2) ** 2
 
     def bands(key, use_prior=False):
-        curves = -_fa_curves(results[key], q2, use_prior=use_prior,
-                             max_samples=max_samples)
-        return _quantile(curves, [.16, .50, .84])
+        if not use_prior:
+            # a fit: F_A at its profile best fit with the Delta chi^2 <= 1 band (see fa_band)
+            low, best, high, _ = fa_band(results[key], q2, max_samples=max_samples)
+            return -high, -best, -low
+        curves = -_fa_curves(results[key], q2, use_prior=True, max_samples=max_samples)
+        return tuple(_quantile(curves, [.16, .50, .84]))     # a prior keeps its median and 68%
 
     fonts = column_font_sizes(figure_width, placed_width)
     rows = []
@@ -2333,7 +2570,7 @@ def plot_fa_vs_nuwro_input(results, fits=NUWRO_INPUT_FITS, context_prior=None,
             sigma = (high - low) / 2
             pull = (median - truth) / sigma
             rows.append(pd.DataFrame({
-                "fit": key, "Q2": q2, "posterior_median": median,
+                "fit": key, "Q2": q2, "best_fit": median,
                 "posterior_sigma": sigma, "input": truth,
                 "ratio": median / truth, "pull": pull,
             }))
@@ -2405,8 +2642,15 @@ def nuisance_summary(result):
     if not names:
         return None
     q16, median, q84 = _quantile(samples, [0.16, 0.50, 0.84])
+    # Reported: best fit and Delta chi^2 = 1 interval from the profile scan (pull units).
+    intervals = result.get("intervals", {})
+    labels = {display: label for label, display in NUISANCE_DISPLAY_NAMES.items()}
+    low = np.array([intervals[labels[n]]["low"] if labels.get(n) in intervals else np.nan for n in names])
+    high = np.array([intervals[labels[n]]["high"] if labels.get(n) in intervals else np.nan for n in names])
     summary = pd.DataFrame({
-        "profile_best_fit": profile, "posterior_mean": samples.mean(axis=0),
+        "profile_best_fit": profile, "profile_minus": profile - low, "profile_plus": high - profile,
+        "profile_low": low, "profile_high": high,
+        "posterior_mean": samples.mean(axis=0),
         "posterior_sigma": samples.std(axis=0), "posterior_median": median,
         "q16": q16, "q84": q84, "minus_1sigma": median - q16, "plus_1sigma": q84 - median,
     }, index=names)
@@ -2454,8 +2698,8 @@ def run_suite(suite, burn_in=0, thin=1, n_prior=50_000,
         display(result["summary"].round(5))
         nuisances = nuisance_summary(result)
         if nuisances is not None:
-            print("Interaction-modeling knobs, in pull units (the [0, 1] switches are "
-                  "the fraction of the way to the alternative model)")
+            print("Interaction-modeling knobs, in pull units (for the two-point switches "
+                  "1 = the alternative model)")
             display(nuisances.round(3))
         diagnostic_samples, diagnostic_names, _ = _diagnostic_view(
             result, show_all_coefficients
@@ -2547,4 +2791,30 @@ def run_suite(suite, burn_in=0, thin=1, n_prior=50_000,
                 print("Saved:", ", ".join(str(path) for path in paths))
             display(correlation_figure)
             plt.close()
+        # Profile-likelihood corner (no chain): drawn once the surface of every pair of fitted parameters
+        # exists (STAGES=surface SURFACE_PAIRS=all ./run_all.sh). The figures above are the posterior.
+        import surface_plots                        # imports this module, hence not at the top
+        missing = surface_plots.missing_corner_surfaces(suite, spec.key)
+        if missing:
+            print(f"No profile corner for {spec.key}: {len(missing)} pair surfaces not run")
+        else:
+            profile_corner = surface_plots.plot_profile_corner(suite, spec.key)
+            if save_figures:
+                paths = _save_figure(
+                    profile_corner, suite, spec.key, "profile_corner",
+                    output_dir, min(save_dpi, 300), save_formats,
+                )
+                print("Saved:", ", ".join(str(path) for path in paths))
+            display(profile_corner)
+            plt.close()
+            if nuisance_summary(result) is not None:      # profile version of the nuisance grid
+                profile_grid = surface_plots.plot_profile_nuisance_grid(suite, spec.key)
+                if save_figures:
+                    paths = _save_figure(
+                        profile_grid, suite, spec.key, "profile_nuisance_grid",
+                        output_dir, min(save_dpi, 300), save_formats,
+                    )
+                    print("Saved:", ", ".join(str(path) for path in paths))
+                display(profile_grid)
+                plt.close()
     return results
