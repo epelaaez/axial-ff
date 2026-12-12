@@ -43,7 +43,8 @@ BASELINE = ("RPA_CCQE_UBGenie", "XSecShape_CCMEC_UBGenie", "MFP_N_UBGenie",
             "DecayAngMEC_UBGenie", "FrCEx_N_UBGenie")
 # Added cumulatively, in the order of the count50 injection ranking
 # (tables/injection_study/injection_results_count50.csv, max |bias| over the base fits).
-# The flag marks two-point model switches, which get restrict="0, 1".
+# The flag marks two-point model switches, which get restrict="-3, 3" mirror="false" like the production
+# switches (straight-line response; a [0, 1] bound at the CV pulled the posterior medians, closure study 2026-12-08).
 LADDER = (
     ("VecFFCCQEshape_UBGenie", True),
     ("FracPN_CCMEC_UBGenie", False),
@@ -80,7 +81,7 @@ def float_knob(text, knob, two_point, source_name):
         raise ValueError(f"{source_name}: {knob} is not a spline_to_covariance term: {attrs}")
     attrs = attrs.replace('type="spline_to_covariance"', 'type="spline"')
     if two_point and "restrict=" not in attrs:
-        attrs += ' restrict="0, 1"'
+        attrs += ' restrict="-3, 3" mirror="false"'
     m = matches[0]
     return text[: m.start()] + f"{m.group('indent')}<systematic {attrs}>{knob}</systematic>" + text[m.end():]
 

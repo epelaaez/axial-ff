@@ -75,6 +75,11 @@ def uncommented_systematics(text: str) -> list[re.Match]:
 
 def set_type(text: str, match: re.Match, kind: str) -> str:
     element = re.sub(r'\btype="[^"]*"', f'type="{kind}"', match.group(0), count=1)
+    if kind == "spline_to_covariance":
+        # A floated two-point switch carries mirror="false" (straight line beyond its knots); as a
+        # covariance term it gets PROfit's default mirrored response, like every other two-point
+        # knob in the covariance.
+        element = element.replace(' mirror="false"', '')
     return text[: match.start()] + element + text[match.end():]
 
 
