@@ -1,0 +1,84 @@
+# Closure study: Asimov fake data with a known axial signal injected (--inject-systs),
+# every other spline at its CV, fitted with the production XML from xml/asimov.
+# Columns: <fit> <label> <spline> <value> [<spline> <value> ...]; values in knob (prior sigma) units.
+# MaCCQE_UBGenie: M_A = 1.1 + 0.1 * value GeV (knots at -3..3, i.e. 0.8..1.4 GeV).
+# z expansion: weight_spline_FAzexpMinervaK6PCA1/2 in units of the nu-bar-H prior's principal axes;
+# off-axis points also exercise the PCA1 x PCA2 cross term (spline_cross_quad).
+# P1_0_P2_m1p2 = (0, -1.2), the held truth of toy ensemble C12 (near the open-data best fit).
+# XSecShape_1 / DecayAngMEC_1: a floated two-point MEC knob injected at the alternative model (axial signal at CV):
+# not a closure (the knob has a Gaussian prior); notebook 28 section 6 reads the axial shift it leaves.
+# The first line of each fit runs alone and builds that fit's *.bin caches.
+ma MA_0 MaCCQE_UBGenie 0
+ma MA_m3 MaCCQE_UBGenie -3
+ma MA_m2 MaCCQE_UBGenie -2
+ma MA_m1 MaCCQE_UBGenie -1
+ma MA_1 MaCCQE_UBGenie 1
+ma MA_2 MaCCQE_UBGenie 2
+ma MA_3 MaCCQE_UBGenie 3
+ma XSecShape_1 XSecShape_CCMEC_UBGenie 1
+ma DecayAngMEC_1 DecayAngMEC_UBGenie 1
+ma_uniform MA_0 MaCCQE_UBGenie 0
+ma_uniform MA_m3 MaCCQE_UBGenie -3
+ma_uniform MA_m2 MaCCQE_UBGenie -2
+ma_uniform MA_m1 MaCCQE_UBGenie -1
+ma_uniform MA_1 MaCCQE_UBGenie 1
+ma_uniform MA_2 MaCCQE_UBGenie 2
+ma_uniform MA_3 MaCCQE_UBGenie 3
+ma_uniform XSecShape_1 XSecShape_CCMEC_UBGenie 1
+ma_uniform DecayAngMEC_1 DecayAngMEC_UBGenie 1
+minerva_k6_uniform_nuisance P1_0_P2_0 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_uniform_nuisance P1_m2_P2_m2 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_uniform_nuisance P1_m2_P2_m1 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_uniform_nuisance P1_m2_P2_0 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_uniform_nuisance P1_m2_P2_1 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_uniform_nuisance P1_m2_P2_2 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_uniform_nuisance P1_m1_P2_m2 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_uniform_nuisance P1_m1_P2_m1 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_uniform_nuisance P1_m1_P2_0 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_uniform_nuisance P1_m1_P2_1 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_uniform_nuisance P1_m1_P2_2 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_uniform_nuisance P1_0_P2_m2 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_uniform_nuisance P1_0_P2_m1 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_uniform_nuisance P1_0_P2_1 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_uniform_nuisance P1_0_P2_2 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_uniform_nuisance P1_1_P2_m2 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_uniform_nuisance P1_1_P2_m1 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_uniform_nuisance P1_1_P2_0 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_uniform_nuisance P1_1_P2_1 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_uniform_nuisance P1_1_P2_2 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_uniform_nuisance P1_2_P2_m2 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_uniform_nuisance P1_2_P2_m1 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_uniform_nuisance P1_2_P2_0 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_uniform_nuisance P1_2_P2_1 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_uniform_nuisance P1_2_P2_2 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_uniform_nuisance P1_0_P2_m1p2 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 -1.2
+minerva_k6_uniform_nuisance XSecShape_1 XSecShape_CCMEC_UBGenie 1
+minerva_k6_uniform_nuisance DecayAngMEC_1 DecayAngMEC_UBGenie 1
+minerva_k6_nuisance P1_0_P2_0 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_nuisance P1_m2_P2_m2 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_nuisance P1_m2_P2_m1 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_nuisance P1_m2_P2_0 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_nuisance P1_m2_P2_1 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_nuisance P1_m2_P2_2 weight_spline_FAzexpMinervaK6PCA1 -2 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_nuisance P1_m1_P2_m2 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_nuisance P1_m1_P2_m1 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_nuisance P1_m1_P2_0 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_nuisance P1_m1_P2_1 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_nuisance P1_m1_P2_2 weight_spline_FAzexpMinervaK6PCA1 -1 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_nuisance P1_0_P2_m2 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_nuisance P1_0_P2_m1 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_nuisance P1_0_P2_1 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_nuisance P1_0_P2_2 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_nuisance P1_1_P2_m2 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_nuisance P1_1_P2_m1 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_nuisance P1_1_P2_0 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_nuisance P1_1_P2_1 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_nuisance P1_1_P2_2 weight_spline_FAzexpMinervaK6PCA1 1 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_nuisance P1_2_P2_m2 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 -2
+minerva_k6_nuisance P1_2_P2_m1 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 -1
+minerva_k6_nuisance P1_2_P2_0 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 0
+minerva_k6_nuisance P1_2_P2_1 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 1
+minerva_k6_nuisance P1_2_P2_2 weight_spline_FAzexpMinervaK6PCA1 2 weight_spline_FAzexpMinervaK6PCA2 2
+minerva_k6_nuisance P1_0_P2_m1p2 weight_spline_FAzexpMinervaK6PCA1 0 weight_spline_FAzexpMinervaK6PCA2 -1.2
+minerva_k6_nuisance XSecShape_1 XSecShape_CCMEC_UBGenie 1
+minerva_k6_nuisance DecayAngMEC_1 DecayAngMEC_UBGenie 1
