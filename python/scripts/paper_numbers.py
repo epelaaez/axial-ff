@@ -26,6 +26,12 @@ def load(k):
     if k not in R: R[k] = P.load_fit(specs[k], SUITE, burn_in=0, thin=1)
     return R[k]
 def band(k, prior=False):
+    if not prior:
+        # a fit (since 2026-12-09): F_A at the profile best fit and its Delta chi^2 <= 1 band
+        # (P.fa_band); 'med' and 'mean' are both the best-fit curve, 'std' half the band width
+        lo, best, hi, _ = P.fa_band(load(k), q2, max_samples=100_000)
+        lo, best, hi = -hi, -best, -lo
+        return dict(lo=lo, med=best, hi=hi, mean=best, std=(hi - lo) / 2)
     c = -P._fa_curves(load(k), q2, use_prior=prior, max_samples=100_000)
     lo, med, hi = np.quantile(c, [.16, .5, .84], axis=0)
     return dict(lo=lo, med=med, hi=hi, mean=c.mean(0), std=c.std(0))
@@ -51,8 +57,11 @@ for k in ('minerva_k6_uniform', 'minerva_k6_uniform_nuisance'):
 print('--- nuisance vs no nuisance')
 for a, b in (('minerva_k6', 'minerva_k6_nuisance'), ('lqcd_k6', 'lqcd_k6_nuisance'), ('minerva_lqcd_k6', 'minerva_lqcd_k6_nuisance'), ('minerva_k6_uniform', 'minerva_k6_uniform_nuisance')):
     ra, rb = load(a), load(b)
-    ma, mb = ra['joint_samples'].mean(0), rb['joint_samples'].mean(0)
-    sa, sb = ra['joint_samples'].std(0), rb['joint_samples'].std(0)
+    # best fit and Delta chi^2 <= 1 half width of the independent a_k (profile scans)
+    def best_sigma(r):
+        t = r['summary'].loc[r['joint_names']]
+        return t.profile_best_fit.to_numpy(), ((t.profile_high - t.profile_low) / 2).to_numpy()
+    (ma, sa), (mb, sb) = best_sigma(ra), best_sigma(rb)
     A, B = band(a), band(b)
     w = (q2 >= 0.05) & (q2 <= 1.0)
     sh = (B['mean'] - A['mean']) / A['std']
